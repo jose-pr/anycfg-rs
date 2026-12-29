@@ -71,6 +71,7 @@ The lock is the operating system's, on an empty file beside the changed one: `.a
 
 - A change waits 10 seconds for another one, then is `Error::Locked`. `FileUpdate::wait` sets another time.
 - `FileUpdate::without_lock` takes none, for a file system that has no locks or a caller that holds one of its own.
+- `FileUpdate::private` makes a file that is not there for its owner alone (mode `0600`). Use it for settings that may hold a secret. A file that is there keeps its permissions. On Windows a new file takes those of its folder either way.
 - An editor or a program that does not take the lock is not held back by it.
 
 ## The replacement

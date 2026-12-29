@@ -91,6 +91,7 @@ pub struct anycfg::FileUpdate
 impl anycfg::FileUpdate
 pub fn anycfg::FileUpdate::new(impl core::convert::Into<std::path::PathBuf>) -> Self
 pub fn anycfg::FileUpdate::path(&self) -> &std::path::Path
+pub fn anycfg::FileUpdate::private(self) -> Self
 pub fn anycfg::FileUpdate::run<T, E: core::convert::From<anycfg::Error>>(&self, impl core::ops::function::FnOnce(&mut alloc::vec::Vec<u8>) -> core::result::Result<T, E>) -> core::result::Result<T, E>
 pub fn anycfg::FileUpdate::wait(self, core::time::Duration) -> Self
 pub fn anycfg::FileUpdate::without_lock(self) -> Self

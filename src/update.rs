@@ -28,6 +28,7 @@ const MAX_LINKS: usize = 40;
 pub struct FileUpdate {
     path: PathBuf,
     wait: Option<Duration>,
+    private: bool,
 }
 
 impl FileUpdate {
@@ -36,6 +37,7 @@ impl FileUpdate {
         Self {
             path: path.into(),
             wait: Some(DEFAULT_LOCK_WAIT),
+            private: false,
         }
     }
 
@@ -50,6 +52,15 @@ impl FileUpdate {
     #[must_use]
     pub fn without_lock(mut self) -> Self {
         self.wait = None;
+        self
+    }
+
+    /// Makes a file that is not there for its owner alone (mode `0600`), as one that may hold a
+    /// secret should be. A file that is there keeps its permissions. On Windows a new file always
+    /// takes those of its folder, and this changes nothing.
+    #[must_use]
+    pub fn private(mut self) -> Self {
+        self.private = true;
         self
     }
 
@@ -91,7 +102,7 @@ impl FileUpdate {
         let mut bytes = held.clone();
         let answer = edit(&mut bytes)?;
         if bytes != held {
-            replace(&target, &bytes).map_err(failed)?;
+            replace(&target, &bytes, self.private).map_err(failed)?;
         }
         Ok(answer)
     }
@@ -165,11 +176,11 @@ fn make_folder(target: &Path) -> io::Result<()> {
     }
 }
 
-fn replace(target: &Path, bytes: &[u8]) -> io::Result<()> {
+fn replace(target: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
     make_folder(target)?;
     let new = beside(target, &format!("{}.new", std::process::id()))?;
-    let written =
-        write_as(&new, target, bytes).and_then(|()| unless_in_use(|| fs::rename(&new, target)));
+    let written = write_as(&new, target, bytes, private)
+        .and_then(|()| unless_in_use(|| fs::rename(&new, target)));
     if written.is_err() {
         let _ = fs::remove_file(&new);
     }
@@ -177,7 +188,8 @@ fn replace(target: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Writes `new` with the permissions `target` has, and never more than those while it is written.
-fn write_as(new: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
+/// Where there is no `target`, `private` keeps it to its owner.
+fn write_as(new: &Path, target: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
     let held = match fs::metadata(target) {
         Ok(held) => Some(held),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -190,8 +202,10 @@ fn write_as(new: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
     }
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
+    #[cfg(not(unix))]
+    let _ = private;
     #[cfg(unix)]
-    if held.is_some() {
+    if held.is_some() || private {
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     }
     let mut file = options.open(new)?;

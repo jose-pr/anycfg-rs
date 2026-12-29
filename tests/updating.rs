@@ -177,6 +177,32 @@ fn a_path_that_cannot_be_a_file_is_named_in_the_failure() {
 
 #[cfg(unix)]
 #[test]
+fn a_new_file_is_private_when_asked_and_one_that_is_there_keeps_its_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = tempfile::tempdir().unwrap();
+    let mode = |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let write = |path: &std::path::Path| {
+        FileUpdate::new(path)
+            .private()
+            .run(|bytes| {
+                bytes.extend(b"a = 1\n");
+                Ok::<(), Error>(())
+            })
+            .unwrap();
+    };
+    let new = folder.path().join("new.cfg");
+    write(&new);
+    assert_eq!(mode(&new), 0o600);
+
+    let held = folder.path().join("held.cfg");
+    fs::write(&held, "b = 1\n").unwrap();
+    fs::set_permissions(&held, fs::Permissions::from_mode(0o644)).unwrap();
+    write(&held);
+    assert_eq!(mode(&held), 0o644);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_link_stays_a_link_and_the_file_keeps_its_permissions() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let folder = tempfile::tempdir().unwrap();

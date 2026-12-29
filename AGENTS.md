@@ -218,6 +218,7 @@ impl FileUpdate {
     pub fn new(path: impl Into<PathBuf>) -> Self;
     pub fn wait(self, wait: Duration) -> Self;   // default DEFAULT_LOCK_WAIT, 10 s
     pub fn without_lock(self) -> Self;
+    pub fn private(self) -> Self;                // a file made new is 0600; one that is there keeps its mode
     pub fn path(&self) -> &Path;
     pub fn run<T, E: From<Error>>(&self, edit: impl FnOnce(&mut Vec<u8>) -> Result<T, E>) -> Result<T, E>;
 }
@@ -244,7 +245,8 @@ file when the bytes differ. The lock is the operating system's, on `.NAME.lock` 
 stays there empty; a process that ends lets it go, and only programs that take it are held back. A wait
 that is over is `Locked`. `run` inside `run` on one file waits for itself: use `without_lock` inside. The
 file is replaced by a rename; a symbolic link stays one; permissions are kept, and the owner where the
-system allows it. A new file has the system's default permissions.
+system allows it. A new file has the system's default permissions,
+or its owner's alone (`0600`) after `private`, which does nothing on Windows.
 
 **A path** is the tables' names from the root and then the key's, unquoted; `&[]` is the root table.
 `set` makes a table hold exactly the keys given; `merge` leaves the others, in nested tables too; both make

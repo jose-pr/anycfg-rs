@@ -450,3 +450,330 @@ fn a_failed_read_says_where_and_quotes_nothing() {
     assert!(shown.contains("line 3, column 5"), "{shown}");
     assert!(!shown.contains("secretword"), "{shown}");
 }
+
+#[test]
+fn renaming_a_table_keeps_comments_subtables_and_foreign_tables_in_place() {
+    let text = "\
+# about old
+[old] # header
+# inside old
+a = 1 # beside a
+
+# foreign
+[other]
+b = 2
+
+# sub-table after foreign
+[old.sub]
+c = 3
+";
+    let out = edited(text, |document| {
+        assert!(document.rename(&["old"], "new")?);
+        Ok(())
+    });
+    assert_eq!(
+        out,
+        "\
+# about old
+[new] # header
+# inside old
+a = 1 # beside a
+
+# foreign
+[other]
+b = 2
+
+# sub-table after foreign
+[new.sub]
+c = 3
+"
+    );
+
+    let implicit = "# deep\n[a.b.c]\nx = 1\n\n[other]\ny = 2\n";
+    let out = edited(implicit, |document| {
+        assert!(document.rename(&["a", "b"], "mid")?);
+        Ok(())
+    });
+    assert_eq!(out, "# deep\n[a.mid.c]\nx = 1\n\n[other]\ny = 2\n");
+}
+
+#[test]
+fn renaming_dotted_keys_keeps_every_neighbour_and_other_segment() {
+    let single = "home.path = 1 # keep\n";
+    assert_eq!(
+        edited(single, |document| {
+            assert!(document.rename(&["home"], "work")?);
+            Ok(())
+        }),
+        "work.path = 1 # keep\n"
+    );
+    assert_eq!(
+        edited(single, |document| {
+            assert!(document.rename(&["home", "path"], "dir")?);
+            Ok(())
+        }),
+        "home.dir = 1 # keep\n"
+    );
+
+    let several = "first = 0\nhome.path = 1\nhome.user = \"a\"\nlast = 2\n";
+    assert_eq!(
+        edited(several, |document| {
+            assert!(document.rename(&["home"], "work")?);
+            Ok(())
+        }),
+        "first = 0\nwork.path = 1\nwork.user = \"a\"\nlast = 2\n"
+    );
+    assert_eq!(
+        edited(several, |document| {
+            assert!(document.rename(&["home", "path"], "dir")?);
+            Ok(())
+        }),
+        "first = 0\nhome.dir = 1\nhome.user = \"a\"\nlast = 2\n"
+    );
+
+    let middle = "a . b . c = 1\na . b . d = 2\n";
+    assert_eq!(
+        edited(middle, |document| {
+            assert!(document.rename(&["a", "b"], "x")?);
+            Ok(())
+        }),
+        "a . x . c = 1\na . x . d = 2\n"
+    );
+}
+
+#[test]
+fn renaming_an_inline_table_and_a_key_in_it_keeps_order_and_formatting() {
+    let text = "[t]\nfirst = 0\nbox = { a = 1, 'keep' = 2, c = 3 } # inline\nlast = 4\n";
+    assert_eq!(
+        edited(text, |document| {
+            assert!(document.rename(&["t", "box"], "bag")?);
+            Ok(())
+        }),
+        "[t]\nfirst = 0\nbag = { a = 1, 'keep' = 2, c = 3 } # inline\nlast = 4\n"
+    );
+    assert_eq!(
+        edited(text, |document| {
+            assert!(document.rename(&["t", "box", "a"], "alpha")?);
+            Ok(())
+        }),
+        "[t]\nfirst = 0\nbox = { alpha = 1, 'keep' = 2, c = 3 } # inline\nlast = 4\n"
+    );
+}
+
+#[test]
+fn renaming_an_array_of_tables_renames_every_header_and_subtable() {
+    let text = "\
+# entries
+[[item]]
+a = 1
+
+[other]
+x = 0
+
+# second entry
+[[item]]
+a = 2
+[item.extra]
+b = 3
+";
+    let out = edited(text, |document| {
+        assert!(document.rename(&["item"], "entry")?);
+        Ok(())
+    });
+    assert_eq!(
+        out,
+        "\
+# entries
+[[entry]]
+a = 1
+
+[other]
+x = 0
+
+# second entry
+[[entry]]
+a = 2
+[entry.extra]
+b = 3
+"
+    );
+}
+
+#[test]
+fn renaming_a_plain_key_keeps_its_order_and_comments_including_first_and_last() {
+    let text = "# top\nfirst = 1 # one\n# middle\nmid = 2 # two\nlast = 3 # three";
+    let out = edited(text, |document| {
+        assert!(document.rename(&["first"], "alpha")?);
+        assert!(document.rename(&["mid"], "beta")?);
+        assert!(document.rename(&["last"], "omega")?);
+        Ok(())
+    });
+    assert_eq!(
+        out,
+        "# top\nalpha = 1 # one\n# middle\nbeta = 2 # two\nomega = 3 # three"
+    );
+}
+
+#[test]
+fn renaming_in_crlf_text_keeps_every_line_ending() {
+    let text = "# header\r\n[old] # c\r\nk = 1 # d\r\nj = 2\r\n\r\n[old.sub]\r\nm = 3\r\n";
+    let out = edited(text, |document| {
+        assert!(document.rename(&["old", "k"], "first")?);
+        assert!(document.rename(&["old"], "new")?);
+        Ok(())
+    });
+    assert_eq!(
+        out,
+        "# header\r\n[new] # c\r\nfirst = 1 # d\r\nj = 2\r\n\r\n[new.sub]\r\nm = 3\r\n"
+    );
+}
+
+#[test]
+fn renaming_quotes_only_when_needed_and_discards_old_quoting() {
+    let text = "'old' = 1\n'a.b' = 2\nplain = 3\n";
+    let out = edited(text, |document| {
+        assert!(document.rename(&["old"], "bare")?);
+        assert!(document.rename(&["a.b"], "c.d")?);
+        assert!(document.rename(&["plain"], "with space")?);
+        Ok(())
+    });
+    assert_eq!(out, "bare = 1\n\"c.d\" = 2\n\"with space\" = 3\n");
+
+    let same = "'old' = 1\n";
+    assert_eq!(
+        edited(same, |document| {
+            assert!(document.rename(&["old"], "old")?);
+            Ok(())
+        }),
+        same
+    );
+}
+
+#[test]
+fn renaming_refuses_a_taken_name_or_a_value_on_the_way_and_changes_nothing() {
+    let text = "[server]\nhost = \"secret-host\"\nport = 80\n";
+    let mut document = Document::parse(text).expect("TOML");
+    let error = document
+        .rename(&["server", "host"], "port")
+        .expect_err("taken");
+    assert!(matches!(&error, Error::AlreadyExists { path } if path == "server.port"));
+    assert_eq!(error.to_string(), "`server.port` already exists");
+    let shown = format!("{error} {error:?}");
+    assert!(!shown.contains("secret-host"), "{shown}");
+    assert!(!shown.contains("80"), "{shown}");
+    assert_eq!(document.to_text().unwrap(), text);
+
+    let error = document
+        .rename(&["server", "host", "sub"], "other")
+        .expect_err("not a table");
+    assert!(matches!(&error, Error::NotATable { path } if path == "server.host"));
+    assert_eq!(error.to_string(), "`server.host` is a value, not a table");
+    assert_eq!(document.to_text().unwrap(), text);
+
+    assert!(!document.rename(&[], "root").unwrap());
+    assert!(!document.rename(&["server", "missing"], "port").unwrap());
+    assert!(!document.rename(&["missing", "key"], "other").unwrap());
+    assert_eq!(document.to_text().unwrap(), text);
+}
+
+#[test]
+fn a_rename_can_be_followed_by_set_remove_and_another_rename() {
+    let text = "[old]\nport = 80 # keep\nflag = true\n[old.tls]\non = false\n";
+    let out = edited(text, |document| {
+        assert!(document.rename(&["old"], "server")?);
+        document.set(&["server", "port"], &443)?;
+        assert!(document.remove(&["server", "flag"])?);
+        assert!(document.rename(&["server", "tls"], "security")?);
+        document.set(&["server", "security", "on"], &true)?;
+        assert!(document.rename(&["server"], "http")?);
+        Ok(())
+    });
+    assert_eq!(
+        out,
+        "[http]\nport = 443 # keep\n[http.security]\non = true\n"
+    );
+}
+
+/// Applies the same rename to a `toml::Table` to compare against the re-parsed document.
+fn rename_in_expected(held: &mut toml::Table, path: &[&str], name: &str) {
+    let Some((last, parents)) = path.split_last() else {
+        return;
+    };
+    let mut table = held;
+    for key in parents {
+        table = table
+            .get_mut(*key)
+            .and_then(toml::Value::as_table_mut)
+            .expect("parent table");
+    }
+    if let Some(value) = table.remove(*last) {
+        table.insert(name.to_owned(), value);
+    }
+}
+
+/// Compares two `toml::Value`s treating `NaN` floats as equal by bit pattern.
+fn same_value(one: &toml::Value, two: &toml::Value) -> bool {
+    match (one, two) {
+        (toml::Value::Float(a), toml::Value::Float(b)) => a.to_bits() == b.to_bits(),
+        (toml::Value::Array(a), toml::Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_value(x, y))
+        }
+        (toml::Value::Table(a), toml::Value::Table(b)) => same_table(a, b),
+        _ => one == two,
+    }
+}
+
+fn same_table(one: &toml::Table, two: &toml::Table) -> bool {
+    one.len() == two.len()
+        && one
+            .iter()
+            .all(|(key, value)| two.get(key).is_some_and(|other| same_value(value, other)))
+}
+
+#[test]
+fn any_key_or_table_is_renamed_and_the_rest_says_what_it_did() {
+    for text in AWKWARD {
+        let whole = table(text.trim_start_matches('\u{feff}'));
+        let mut all = Vec::new();
+        paths(&whole, &[], &mut all);
+        for (path, _) in all {
+            let path: Vec<&str> = path.iter().map(String::as_str).collect();
+            let last = *path.last().unwrap();
+            // Renaming to itself changes no byte.
+            let same = edited(text, |document| {
+                assert!(document.rename(&path, last)?);
+                Ok(())
+            });
+            assert_eq!(same, text, "{path:?} in {text:?}");
+
+            for target in ["renamed_key", "re named"] {
+                let mut expected = whole.clone();
+                rename_in_expected(&mut expected, &path, target);
+                let out = edited(text, |document| {
+                    assert!(document.rename(&path, target)?);
+                    Ok(())
+                });
+                assert!(
+                    same_table(&table(out.trim_start_matches('\u{feff}')), &expected),
+                    "{path:?} -> {target} in {text:?}: {out:?}"
+                );
+
+                // Renaming back restores the original value, and every byte unless the old key used
+                // non-default quoting.
+                let mut new_path = path.clone();
+                *new_path.last_mut().unwrap() = target;
+                let back = edited(&out, |document| {
+                    assert!(document.rename(&new_path, last)?);
+                    Ok(())
+                });
+                assert!(
+                    same_table(&table(back.trim_start_matches('\u{feff}')), &whole),
+                    "{new_path:?} -> {last} in {text:?}: {back:?}"
+                );
+                if !text.contains(&format!("'{last}'")) {
+                    assert_eq!(back, text, "{new_path:?} -> {last} in {text:?}: {back:?}");
+                }
+            }
+        }
+    }
+}

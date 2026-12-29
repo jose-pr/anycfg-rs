@@ -232,6 +232,7 @@ impl Document {
     pub fn set<T: Serialize + ?Sized>(&mut self, path: &[&str], value: &T) -> Result<(), Error>;
     pub fn merge<T: Serialize + ?Sized>(&mut self, path: &[&str], table: &T) -> Result<(), Error>;
     pub fn remove(&mut self, path: &[&str]) -> Result<bool, Error>;  // whether it was there
+    pub fn rename(&mut self, path: &[&str], name: &str) -> Result<bool, Error>;
     pub fn to_text(&self) -> Result<String, Error>;
 }
 impl<V> Formats<V> {
@@ -252,7 +253,9 @@ or its owner's alone (`0600`) after `private`, which does nothing on Windows.
 `set` makes a table hold exactly the keys given; `merge` leaves the others, in nested tables too; both make
 the tables on the way. What already has its value keeps its text. `remove` takes the comment directly
 above along, and leaves one a blank line sets apart; a table with no header of its own goes with the last
-thing in it. A `None` in a table is an absent key. A null, bytes, an integer beyond 64 bits or a key that
+thing in it. `rename` gives the key or table at `path` a new name in the same table, keeping its place,
+comments and sub-tables; the same name changes nothing and returns `Ok(true)`, and a name the table already
+has is `AlreadyExists`. A `None` in a table is an absent key. A null, bytes, an integer beyond 64 bits or a key that
 is not text is `Serialize`, and a value on the way to the path is `NotATable`; the document is then as it
 was.
 
@@ -329,6 +332,7 @@ pub enum Error {
     HomeUnavailable,
     InvalidConfigName,
     NotATable { path: String },                      // `server.tls`: a value on the way to an edit
+    AlreadyExists { path: String },                  // `server.port`: a name the table already has
     NotEditable { format: String },
     EditMismatch,
     Locked { path: PathBuf },

@@ -15,10 +15,11 @@ use anycfg::Document;
 let mut document = Document::parse("# mine\n[server]\nport = 80 # old\n")?;
 document.set(&["server", "port"], &8080)?;
 document.set(&["server", "host"], "localhost")?;
+document.rename(&["server"], "http")?;
 document.remove(&["cache"])?;
 assert_eq!(
     document.to_text()?,
-    "# mine\n[server]\nport = 8080 # old\nhost = \"localhost\"\n",
+    "# mine\n[http]\nport = 8080 # old\nhost = \"localhost\"\n",
 );
 # Ok(())
 # }
@@ -29,6 +30,7 @@ assert_eq!(
 | `set` | The value at the path is the one given. A table then holds exactly the keys given |
 | `merge` | The keys given are set in the table at the path; every other key stays |
 | `remove` | The key or the whole table goes, with the comment directly above it |
+| `rename` | The key or table takes a new name in the same table; its place, comments and sub-tables stay |
 
 A value is anything that implements `Serialize`. An absent `Option` is a key the table does not have; a null, bytes, and an integer beyond 64 bits are refused, and the document is then as it was.
 

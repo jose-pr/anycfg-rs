@@ -1,5 +1,7 @@
 pub mod anycfg
 #[non_exhaustive] pub enum anycfg::Error
+pub anycfg::Error::AlreadyExists
+pub anycfg::Error::AlreadyExists::path: alloc::string::String
 pub anycfg::Error::Conversion
 pub anycfg::Error::Conversion::message: core::option::Option<alloc::string::String>
 pub anycfg::Error::Conversion::path: core::option::Option<alloc::string::String>
@@ -85,6 +87,7 @@ impl anycfg::Document
 pub fn anycfg::Document::merge<T: serde_core::ser::Serialize + ?core::marker::Sized>(&mut self, &[&str], &T) -> core::result::Result<(), anycfg::Error>
 pub fn anycfg::Document::parse(&str) -> core::result::Result<Self, anycfg::Error>
 pub fn anycfg::Document::remove(&mut self, &[&str]) -> core::result::Result<bool, anycfg::Error>
+pub fn anycfg::Document::rename(&mut self, &[&str], &str) -> core::result::Result<bool, anycfg::Error>
 pub fn anycfg::Document::set<T: serde_core::ser::Serialize + ?core::marker::Sized>(&mut self, &[&str], &T) -> core::result::Result<(), anycfg::Error>
 pub fn anycfg::Document::to_text(&self) -> core::result::Result<alloc::string::String, anycfg::Error>
 pub struct anycfg::FileUpdate

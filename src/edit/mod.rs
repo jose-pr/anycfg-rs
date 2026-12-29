@@ -1,10 +1,13 @@
-//! TOML text edited in place: what is set or removed changes, and every other byte stays.
+//! TOML text edited in place: what is set, removed or renamed changes, and every other byte
+//! stays.
 
 mod lines;
 mod node;
 
 use serde::Serialize;
-use toml_edit::{Array, Decor, DocumentMut, InlineTable, Item, RawString, Table, TableLike, Value};
+use toml_edit::{
+    Array, Decor, DocumentMut, InlineTable, Item, Key, RawString, Table, TableLike, Value,
+};
 
 use crate::codec::CodecError;
 use crate::convert::escape;
@@ -158,6 +161,47 @@ impl Document {
             self.meant.remove(&path[..depth]);
         }
         self.keep_loose(loose.into_iter().collect());
+        Ok(true)
+    }
+
+    /// Gives the key or table at `path` the name `name` in the same table, and says whether it was
+    /// there. Every other byte of the text stays: its place among its neighbours, comments,
+    /// spacing and sub-tables. Renaming to the same name changes nothing and returns `Ok(true)`.
+    ///
+    /// ```
+    /// use anycfg::Document;
+    ///
+    /// let mut document = Document::parse("[old]\nport = 80 # keep\n[old.tls]\non = true\n")?;
+    /// assert!(document.rename(&["old"], "server")?);
+    /// assert_eq!(
+    ///     document.to_text()?,
+    ///     "[server]\nport = 80 # keep\n[server.tls]\non = true\n",
+    /// );
+    /// # Ok::<(), anycfg::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotATable`] when a name on the way is a value; [`Error::AlreadyExists`] when the
+    /// table already has `name`. The document is then as it was.
+    pub fn rename(&mut self, path: &[&str], name: &str) -> Result<bool, Error> {
+        let Some((last, parents)) = path.split_last() else {
+            return Ok(false);
+        };
+        let Some(at) = walk_holding(self.document.as_table_mut(), parents)? else {
+            return Ok(false);
+        };
+        if !at.contains_key(last) {
+            return Ok(false);
+        }
+        if *last == name {
+            return Ok(true);
+        }
+        if at.contains_key(name) {
+            return Err(already_exists(parents, name));
+        }
+        at.rename(last, name);
+        self.meant.rename(path, name);
         Ok(true)
     }
 
@@ -442,10 +486,116 @@ fn on_one_line(text: &str) -> Value {
     written.parse().unwrap_or_else(|_| Value::from(text))
 }
 
+fn dotted_path<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
+    parts.into_iter().map(escape).collect::<Vec<_>>().join(".")
+}
+
 fn not_a_table(path: &[&str]) -> Error {
-    let path: Vec<String> = path.iter().map(|name| escape(name)).collect();
     Error::NotATable {
-        path: path.join("."),
+        path: dotted_path(path.iter().copied()),
+    }
+}
+
+fn already_exists(parents: &[&str], name: &str) -> Error {
+    Error::AlreadyExists {
+        path: dotted_path(parents.iter().copied().chain([name])),
+    }
+}
+
+enum Holding<'a> {
+    Table(&'a mut Table),
+    Inline(&'a mut InlineTable),
+}
+
+impl Holding<'_> {
+    fn contains_key(&self, key: &str) -> bool {
+        match self {
+            Self::Table(table) => table.contains_key(key),
+            Self::Inline(table) => table.contains_key(key),
+        }
+    }
+
+    fn rename(self, old: &str, new: &str) {
+        match self {
+            Self::Table(table) => rename_in_table(table, old, new),
+            Self::Inline(table) => rename_in_inline(table, old, new),
+        }
+    }
+}
+
+fn walk_holding<'a>(root: &'a mut Table, path: &[&str]) -> Result<Option<Holding<'a>>, Error> {
+    let mut at = Holding::Table(root);
+    for (index, key) in path.iter().enumerate() {
+        let item = match at {
+            Holding::Table(table) => table.get_mut(key),
+            Holding::Inline(table) => match table.get_mut(key) {
+                Some(Value::InlineTable(inner)) => {
+                    at = Holding::Inline(inner);
+                    continue;
+                }
+                Some(_) => return Err(not_a_table(&path[..=index])),
+                None => return Ok(None),
+            },
+        };
+        let Some(item) = item else {
+            return Ok(None);
+        };
+        at = match item {
+            Item::Table(table) => Holding::Table(table),
+            Item::Value(Value::InlineTable(table)) => Holding::Inline(table),
+            _ => return Err(not_a_table(&path[..=index])),
+        };
+    }
+    Ok(Some(at))
+}
+
+fn renamed_key(old: &Key, name: &str) -> Key {
+    Key::new(name)
+        .with_leaf_decor(old.leaf_decor().clone())
+        .with_dotted_decor(old.dotted_decor().clone())
+}
+
+/// Replaces `old` with `new` without changing the order or formatting of the entries around it.
+fn rename_in_table(table: &mut Table, old: &str, new: &str) {
+    let keys: Vec<String> = table.iter().map(|(key, _)| key.to_owned()).collect();
+    let Some(at) = keys.iter().position(|key| key == old) else {
+        return;
+    };
+    let mut tail = Vec::with_capacity(keys.len() - at);
+    for key in &keys[at..] {
+        if let Some(entry) = table.remove_entry(key) {
+            tail.push(entry);
+        }
+    }
+    for (index, (key, item)) in tail.into_iter().enumerate() {
+        let key = if index == 0 {
+            renamed_key(&key, new)
+        } else {
+            key
+        };
+        table.insert_formatted(&key, item);
+    }
+}
+
+/// Replaces `old` with `new` in an inline table without changing order or surrounding formatting.
+fn rename_in_inline(table: &mut InlineTable, old: &str, new: &str) {
+    let keys: Vec<String> = table.iter().map(|(key, _)| key.to_owned()).collect();
+    let Some(at) = keys.iter().position(|key| key == old) else {
+        return;
+    };
+    let mut tail = Vec::with_capacity(keys.len() - at);
+    for key in &keys[at..] {
+        if let Some(entry) = table.remove_entry(key) {
+            tail.push(entry);
+        }
+    }
+    for (index, (key, value)) in tail.into_iter().enumerate() {
+        let key = if index == 0 {
+            renamed_key(&key, new)
+        } else {
+            key
+        };
+        table.insert_formatted(&key, value);
     }
 }
 

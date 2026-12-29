@@ -1,0 +1,452 @@
+//! TOML edited in place: what an edit names changes, and every other byte stays.
+#![cfg(feature = "edit")]
+
+use anycfg::{Document, Error};
+use serde::Serialize;
+
+/// The settings `text` holds, read by another parser than the one that edits.
+fn table(text: &str) -> toml::Table {
+    toml::from_str(text).expect("TOML")
+}
+
+fn edited(text: &str, edit: impl FnOnce(&mut Document) -> Result<(), Error>) -> String {
+    let mut document = Document::parse(text).expect("TOML");
+    edit(&mut document).expect("edited");
+    let out = document.to_text().expect("says what was meant");
+    table(out.trim_start_matches('\u{feff}'));
+    out
+}
+
+const PERSON: &str = "\
+# my app.cfg
+[appearance]
+mode = \"dark\"   # night owl
+look = \"plain\"
+
+# who may connect
+[host.agents.a] # the first
+kind = \"k\"
+accounts = [\"x\"]
+
+[usage]
+warn = 800
+";
+
+#[test]
+fn a_set_table_changes_its_keys_and_leaves_every_other_byte() {
+    let out = edited(PERSON, |document| {
+        document.set(
+            &["appearance"],
+            &table("mode = \"light\"\nlook = \"plain\"\n"),
+        )
+    });
+    assert_eq!(
+        out,
+        PERSON.replace("mode = \"dark\"   #", "mode = \"light\"   #")
+    );
+}
+
+#[test]
+fn a_key_the_new_table_lacks_goes_and_one_it_has_is_added_where_the_table_is() {
+    let out = edited(PERSON, |document| {
+        document.set(&["appearance"], &table("look = \"plain\"\ndensity = 2\n"))
+    });
+    assert_eq!(
+        out,
+        PERSON.replace(
+            "mode = \"dark\"   # night owl\nlook = \"plain\"\n",
+            "look = \"plain\"\ndensity = 2\n"
+        )
+    );
+}
+
+#[test]
+fn one_key_is_set_by_its_path() {
+    let out = edited(PERSON, |document| {
+        document.set(&["usage", "warn"], &900)?;
+        document.set(&["usage", "at"], "noon")
+    });
+    assert_eq!(
+        out,
+        PERSON.replace("warn = 800\n", "warn = 900\nat = \"noon\"\n")
+    );
+}
+
+#[test]
+fn a_table_the_file_lacks_is_added_after_the_others_whatever_the_file_ends_with() {
+    for text in [
+        PERSON,
+        "[a]\nx = 1",
+        "",
+        "# only a comment\n",
+        "# only a comment",
+    ] {
+        let out = edited(text, |document| document.set(&["new"], &table("k = 1\n")));
+        assert!(out.starts_with(text), "{out}");
+        assert_eq!(table(&out)["new"]["k"].as_integer(), Some(1), "{out}");
+        assert!(out.trim_end().ends_with("[new]\nk = 1"), "{out}");
+        // A last line without an ending is how the person leaves a file.
+        let ends = text.is_empty() || text.ends_with('\n');
+        assert_eq!(out.ends_with('\n'), ends, "{out}");
+    }
+}
+
+#[test]
+fn a_table_made_under_tables_the_file_has_is_a_header_of_its_own_beside_them() {
+    let out = edited(PERSON, |document| {
+        document.merge(
+            &["host", "pools", "p"],
+            &table("standard = \"s\"\naccounts = [\"a\", \"b\"]\n"),
+        )
+    });
+    assert_eq!(
+        out,
+        format!("{PERSON}\n[host.pools.p]\nstandard = \"s\"\naccounts = [\"a\", \"b\"]\n")
+    );
+}
+
+#[test]
+fn a_name_is_quoted_only_when_it_has_to_be_and_found_again_as_written() {
+    for name in [
+        "plain-1_x",
+        "a b",
+        "a.b",
+        "café",
+        "naïve \"one\"",
+        "日本",
+        "",
+    ] {
+        let path = ["host", "accounts", name];
+        let out = edited("[host]\n", |document| {
+            document.merge(&path, &table("kind = \"k\"\n"))
+        });
+        assert_eq!(
+            table(&out)["host"]["accounts"][name]["kind"].as_str(),
+            Some("k"),
+            "{name}: {out}"
+        );
+        let again = edited(&out, |document| {
+            document.merge(&path, &table("other = 1\n"))
+        });
+        let read = table(&again);
+        assert_eq!(
+            read["host"]["accounts"].as_table().map(toml::Table::len),
+            Some(1),
+            "{name}: {again}"
+        );
+        assert_eq!(
+            read["host"]["accounts"][name]["other"].as_integer(),
+            Some(1),
+            "{name}: {again}"
+        );
+    }
+    let plain = edited("", |document| {
+        document.merge(&["host", "accounts", "work"], &table("k = 1\n"))
+    });
+    assert_eq!(plain, "[host.accounts.work]\nk = 1\n");
+}
+
+#[test]
+fn a_header_with_a_comment_or_spaces_is_found_and_edited_not_added_again() {
+    let text = "[ host . agents . a ]   # mine\nkind = \"k\"\n";
+    let out = edited(text, |document| {
+        document.merge(&["host", "agents", "a"], &table("accounts = [\"x\"]\n"))
+    });
+    assert_eq!(out, format!("{text}accounts = [\"x\"]\n"));
+}
+
+#[test]
+fn removing_a_table_takes_the_blank_line_before_it_and_nothing_else() {
+    let out = edited(PERSON, |document| {
+        assert!(document.remove(&["host", "agents", "a"])?);
+        Ok(())
+    });
+    assert_eq!(
+        out,
+        "# my app.cfg\n[appearance]\nmode = \"dark\"   # night owl\nlook = \"plain\"\n\n[usage]\nwarn = 800\n"
+    );
+    let same = edited(PERSON, |document| {
+        assert!(!document.remove(&["host", "agents", "none"])?);
+        assert!(!document.remove(&["nothing", "here"])?);
+        assert!(!document.remove(&[])?);
+        Ok(())
+    });
+    assert_eq!(same, PERSON);
+}
+
+#[test]
+fn a_table_with_no_header_goes_with_the_last_thing_in_it_and_is_kept_when_set_empty() {
+    for text in ["[a.b.c]\nx = 1\n", "a.b.c = 1\n", "[a.b]\n[z]\n"] {
+        let out = edited(text, |document| {
+            document.remove(&["a", "b", "c"])?;
+            document.remove(&["a", "b"]).map(drop)
+        });
+        assert!(!out.contains('a'), "{out}");
+        let empty = edited(text, |document| document.set(&["a"], &table("")));
+        assert_eq!(table(&empty)["a"].as_table().map(toml::Table::len), Some(0));
+    }
+    let shown = edited("[a]\n[a.b]\nx = 1\n", |document| {
+        document.remove(&["a", "b", "x"])?;
+        document.remove(&["a", "b"]).map(drop)
+    });
+    assert_eq!(shown, "[a]\n");
+}
+
+#[test]
+fn a_key_is_taken_out_with_its_own_comment() {
+    let text = "[t]\n# about a\na = 1 # one\nb = 2\n";
+    let out = edited(text, |document| {
+        assert!(document.remove(&["t", "a"])?);
+        assert!(!document.remove(&["t", "a"])?);
+        Ok(())
+    });
+    assert_eq!(out, "[t]\nb = 2\n");
+}
+
+#[test]
+fn a_comment_that_stands_apart_stays_when_what_follows_it_goes() {
+    let text = "# the file\n\n# about t\n[t]\n# a group\n\n# about a\na = 1\n\n[u]\nb = 2\n";
+    let gone = |path: &[&str]| {
+        edited(text, |document| {
+            assert!(document.remove(path)?);
+            Ok(())
+        })
+    };
+    assert_eq!(gone(&["t"]), "# the file\n\n[u]\nb = 2\n");
+    assert_eq!(
+        gone(&["t", "a"]),
+        "# the file\n\n# about t\n[t]\n# a group\n\n[u]\nb = 2\n"
+    );
+    let last = "[t]\na = 1\n\n# a group\n\n# about u\n[u]\nb = 2\n";
+    let out = edited(last, |document| document.remove(&["u"]).map(drop));
+    assert_eq!(out, "[t]\na = 1\n\n# a group\n\n");
+    let keys = "# a group\n\n# about a\na = 1\nb = 2\n";
+    let out = edited(keys, |document| document.remove(&["a"]).map(drop));
+    assert_eq!(out, "# a group\n\nb = 2\n");
+}
+
+#[test]
+fn a_value_where_a_table_is_wanted_is_refused_by_name() {
+    let mut document = Document::parse("[host]\nagents = 3\n").expect("TOML");
+    for error in [
+        document
+            .merge(&["host", "agents", "a"], &table("k = 1\n"))
+            .expect_err("refused"),
+        document
+            .remove(&["host", "agents", "a"])
+            .expect_err("refused"),
+    ] {
+        assert!(matches!(&error, Error::NotATable { path } if path == "host.agents"));
+        assert_eq!(error.to_string(), "`host.agents` is a value, not a table");
+    }
+    assert_eq!(document.to_text().unwrap(), "[host]\nagents = 3\n");
+}
+
+#[test]
+fn nested_tables_arrays_and_numbers_are_written_as_the_value_they_are() {
+    let value = table(
+        "kind = \"k\"\nn = 3\nf = 1.5\nok = true\nlist = [1, 2]\nmixed = [{ a = 1 }]\nlong = \"a\\nb\"\n[settings]\ndeep = \"yes\"\n[settings.more]\nx = 1\n",
+    );
+    for text in ["", "[other]\r\nx = 1\r\n"] {
+        let out = edited(text, |document| document.set(&["secrets"], &value));
+        assert_eq!(table(&out)["secrets"].as_table(), Some(&value), "{out}");
+    }
+}
+
+#[test]
+fn what_is_equal_is_left_as_the_person_spelled_it() {
+    let text = "[t]\nbig = 0x10   # hex\nname = 'single'\nlist = [ 1,2 ]\nin = { a=1 }\n";
+    let out = edited(text, |document| {
+        document.set(
+            &["t"],
+            &table("big = 16\nname = \"single\"\nlist = [1, 2]\nin = { a = 1 }\n"),
+        )
+    });
+    assert_eq!(out, text);
+}
+
+#[test]
+fn a_date_stays_as_written_when_set_to_its_text() {
+    let text = "[t]\nwhen = 2024-05-01T10:00:00Z   # when\n";
+    let out = edited(text, |document| {
+        document.set(&["t", "when"], "2024-05-01T10:00:00Z")
+    });
+    assert_eq!(out, text);
+    let date = table("when = 2025-01-02\n");
+    let out = edited(text, |document| document.merge(&["t"], &date));
+    assert_eq!(out, "[t]\nwhen = 2025-01-02   # when\n");
+}
+
+#[test]
+fn a_value_toml_cannot_hold_is_refused_and_changes_nothing() {
+    #[derive(Serialize)]
+    struct Holds<T> {
+        first: u8,
+        value: T,
+    }
+    fn why<T: Serialize>(value: T) -> String {
+        let mut document = Document::parse("[t]\nx = 1\n").expect("TOML");
+        let error = document
+            .set(&["t"], &Holds { first: 1, value })
+            .expect_err("refused");
+        assert_eq!(document.to_text().unwrap(), "[t]\nx = 1\n");
+        error.to_string()
+    }
+    let refused = "could not serialize toml configuration: ";
+    assert_eq!(why(()), format!("{refused}a null is no setting"));
+    assert_eq!(why([None::<u8>]), format!("{refused}a null is no setting"));
+    assert_eq!(
+        why(u64::MAX),
+        format!("{refused}an integer is beyond 64 bits")
+    );
+    assert_eq!(
+        why(std::collections::BTreeMap::from([((), 1)])),
+        format!("{refused}a key is not text")
+    );
+    let mut document = Document::parse("").expect("TOML");
+    for error in [document.set(&[], &1), document.merge(&["t"], &1)] {
+        assert!(matches!(error, Err(Error::Serialize { .. })), "{error:?}");
+    }
+}
+
+#[test]
+fn an_absent_option_is_a_key_the_table_does_not_have() {
+    #[derive(Serialize)]
+    struct Entry {
+        name: Option<&'static str>,
+        size: Option<u8>,
+    }
+    let out = edited("[t]\nname = \"a\"\nsize = 1\n", |document| {
+        document.set(
+            &["t"],
+            &Entry {
+                name: None,
+                size: Some(1),
+            },
+        )
+    });
+    assert_eq!(out, "[t]\nsize = 1\n");
+}
+
+#[test]
+fn a_first_key_and_a_first_table_go_below_what_opens_the_file() {
+    for (text, wanted) in [
+        ("#!toml\n[a]\nx = 1\n", "#!toml\nk = 1\n\n[a]\nx = 1\n"),
+        ("\u{feff}#!toml\r\n", "\u{feff}#!toml\r\nk = 1\n"),
+        ("#!toml", "#!toml\nk = 1\n"),
+        ("# the file\n", "# the file\nk = 1\n"),
+        (
+            "# the file\n\n# about a\n[a]\nx = 1\n",
+            "# the file\n\nk = 1\n\n# about a\n[a]\nx = 1\n",
+        ),
+    ] {
+        let out = edited(text, |document| document.set(&["k"], &1));
+        assert_eq!(out, wanted);
+    }
+    let out = edited("#!toml\n[a]\nx = 1\n", |document| {
+        document.remove(&["a"]).map(drop)
+    });
+    assert_eq!(out, "#!toml\n");
+}
+
+/// Files a person or a program could have left, each hard on an editor in its own way.
+const AWKWARD: [&str; 12] = [
+    PERSON,
+    "",
+    "[x]\nk = 1",
+    "\u{feff}[x]\nk = 1\n",
+    "# a\r\n[x] # c\r\nk = 1 # d\r\nl = [\r\n 1, # one\r\n]\r\n\r\n[y]\r\ns = '''\r\na\r\nb'''\r\n",
+    "[x]\r\nk = 1\nj = 2\r\n\n[y]\r\nk = 1\n",
+    "a.b = 1\na.c = 2\n[z]\nk = 1\n[z.q]\nk = 2\n[m]\n",
+    "[z.q]\nk = 2\n\n# later\n[z]\nk = 1\n",
+    "[[l]]\na = 1\n# second\n[[l]]\na = 2\n[l.in]\nb = 3\n",
+    "\"a b\" = 1\n'c.d' = 2\n[\"e f\".g]\nh = { i = 1, j = [ 1 , 2 ] }\n",
+    "k = \"\"\"\none\ntwo\"\"\"\nj = 1e3\nn = nan\nt = 07:32:00\n\n\n# the end",
+    "[x]\nk = 1\n[y]\nk = 1\n[x.w]\nk = 1\n",
+];
+
+/// The path of every value and table in `held`.
+fn paths(held: &toml::Table, under: &[String], out: &mut Vec<(Vec<String>, toml::Value)>) {
+    for (key, value) in held {
+        let mut path = under.to_vec();
+        path.push(key.clone());
+        if let Some(inner) = value.as_table() {
+            paths(inner, &path, out);
+        }
+        out.push((path, value.clone()));
+    }
+}
+
+#[test]
+fn a_file_left_alone_set_to_itself_or_changed_and_put_back_keeps_every_byte() {
+    for text in AWKWARD {
+        assert_eq!(edited(text, |_| Ok(())), text);
+        let whole = table(text.trim_start_matches('\u{feff}'));
+        assert_eq!(edited(text, |document| document.set(&[], &whole)), text);
+        let mut all = Vec::new();
+        paths(&whole, &[], &mut all);
+        for (path, value) in all {
+            let path: Vec<&str> = path.iter().map(String::as_str).collect();
+            assert_eq!(edited(text, |document| document.set(&path, &value)), text);
+            let Some(number) = value.as_integer() else {
+                continue;
+            };
+            let out = edited(text, |document| document.set(&path, &(number + 1)));
+            let differ = out
+                .split_inclusive('\n')
+                .zip(text.split_inclusive('\n'))
+                .filter(|(new, old)| new != old)
+                .count();
+            assert_eq!(differ, 1, "{path:?} in {text:?}: {out:?}");
+            assert_eq!(edited(&out, |document| document.set(&path, &value)), text);
+        }
+    }
+}
+
+#[test]
+fn any_key_or_table_is_removed_and_the_rest_says_what_it_did() {
+    for text in AWKWARD {
+        let whole = table(text.trim_start_matches('\u{feff}'));
+        let mut all = Vec::new();
+        paths(&whole, &[], &mut all);
+        for (path, _) in all {
+            let path: Vec<&str> = path.iter().map(String::as_str).collect();
+            // `edited` checks the values; here, that no line is made or changed.
+            let out = edited(text, |document| {
+                assert!(document.remove(&path)?);
+                Ok(())
+            });
+            if text.contains('{') {
+                continue;
+            }
+            let mut old = text.trim_start_matches('\u{feff}').lines();
+            let rest = out.trim_start_matches('\u{feff}');
+            for line in rest.lines().filter(|line| !line.trim().is_empty()) {
+                assert!(
+                    old.any(|held| held == line),
+                    "{path:?}: {line:?} in {out:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_new_line_ends_as_the_files_lines_do() {
+    let out = edited("[x]\r\nk = 1\r\n", |document| {
+        document.set(&["x", "text"], "one\ntwo \"q\" \\ \u{1}")?;
+        document.set(&["y"], &table("k = 1\n"))
+    });
+    assert_eq!(
+        out,
+        "[x]\r\nk = 1\r\ntext = \"one\\ntwo \\\"q\\\" \\\\ \\u0001\"\r\n\r\n[y]\r\nk = 1\r\n"
+    );
+}
+
+#[test]
+fn a_failed_read_says_where_and_quotes_nothing() {
+    let error = Document::parse("#!toml\n[a]\nk = secretword\n").expect_err("not TOML");
+    let shown = format!("{error} {error:?}");
+    assert!(shown.contains("line 3, column 5"), "{shown}");
+    assert!(!shown.contains("secretword"), "{shown}");
+}

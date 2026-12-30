@@ -19,11 +19,13 @@ const IN_USE_WAIT: Duration = Duration::from_secs(1);
 /// The symbolic links followed from one name before they are taken for a loop.
 const MAX_LINKS: usize = 40;
 
-/// One change to a file, which programs that make theirs this way cannot undo for each other.
+/// One change to a file, guarded by a lock where the file system supports one.
 ///
 /// The lock is the operating system's, on an empty file beside the changed one
 /// (`.app.cfg.lock` for `app.cfg`), which stays there. It is let go when the change is done or the
 /// process ends, however it ends. It holds back only programs that take it too.
+/// On file systems without lock support, updates proceed unlocked and two programs changing the
+/// file at once may lose one change.
 #[derive(Clone, Debug)]
 pub struct FileUpdate {
     path: PathBuf,

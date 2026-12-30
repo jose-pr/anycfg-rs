@@ -51,7 +51,7 @@ formats.edit_file(&FileUpdate::new(path), Options::new(), |document| {
 # }
 ~~~
 
-This takes a lock, reads the file, edits, checks and replaces it, as one step. Two programs that both save this way cannot undo each other's change. The registry must know TOML by the name or extension `toml`. A file that is not there is made, and an edit that changes nothing writes nothing.
+This reads the file, edits, checks and replaces it under a lock where the file system supports one. The registry must know TOML by the name or extension `toml`. A file that is not there is made, and an edit that changes nothing writes nothing.
 
 A file in another format is `Error::NotEditable`, which names the format. A program may then write it whole, which loses its comments and layout, or tell the person: `FileUpdate::run` gives the bytes of a file in any format under the same lock, and needs no feature.
 
@@ -73,8 +73,10 @@ FileUpdate::new(path).run(|bytes| {
 
 The lock is the operating system's, on an empty file beside the changed one: `.app.cfg.lock` for `app.cfg`. The empty file stays there. A program that ends, however it ends, lets the lock go.
 
+On file systems without lock support, updates proceed unlocked and two programs changing the file at once may lose one change.
+
 - A change waits 10 seconds for another one, then is `Error::Locked`. `FileUpdate::wait` sets another time.
-- `FileUpdate::without_lock` takes none, for a file system that has no locks or a caller that holds one of its own.
+- `FileUpdate::without_lock` lets callers use a lock of their own.
 - `FileUpdate::private` makes a file that is not there for its owner alone (mode `0600`). Use it for settings that may hold a secret. A file that is there keeps its permissions. On Windows a new file takes those of its folder either way.
 - An editor or a program that does not take the lock is not held back by it.
 

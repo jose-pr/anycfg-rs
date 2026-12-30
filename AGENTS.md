@@ -244,10 +244,11 @@ impl<V> Formats<V> {
 **`run`** takes the lock, reads the file (no bytes when there is none), calls `edit`, and replaces the
 file when the bytes differ. The lock is the operating system's, on `.NAME.lock` beside the file, which
 stays there empty; a process that ends lets it go, and only programs that take it are held back. A wait
-that is over is `Locked`. `run` inside `run` on one file waits for itself: use `without_lock` inside. The
-file is replaced by a rename; a symbolic link stays one; permissions are kept, and the owner where the
-system allows it. A new file has the system's default permissions,
-or its owner's alone (`0600`) after `private`, which does nothing on Windows.
+that is over is `Locked`. On file systems without lock support, updates proceed unlocked and two
+programs changing the file at once may lose one change. `run` inside `run` on one file waits for
+itself: use `without_lock` inside. The file is replaced by a rename; a symbolic link stays one;
+permissions are kept, and the owner where the system allows it. A new file has the system's
+default permissions, or its owner's alone (`0600`) after `private`, which does nothing on Windows.
 
 **A path** is the tables' names from the root and then the key's, unquoted; `&[]` is the root table.
 `set` makes a table hold exactly the keys given; `merge` leaves the others, in nested tables too; both make

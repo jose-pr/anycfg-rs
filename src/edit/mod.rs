@@ -143,6 +143,7 @@ impl Document {
                 let (at, position) = walk(self.document.as_table_mut(), parents, true)?
                     .ok_or_else(|| not_a_table(parents))?;
                 edit.key(at, last, &node, position);
+                place_first(self.document.as_table_mut(), parents);
             }
         }
         if drop_others {
@@ -695,6 +696,24 @@ fn own_position(item: &Item) -> Option<isize> {
 /// Whether a table shows a header, and so has a place among the others.
 fn has_header(table: &Table) -> bool {
     !table.is_dotted() && (!table.is_implicit() || has_keys(table))
+}
+
+/// Gives the table at `path` a place when it is the only one with a header, as one made on the way
+/// to a key has none, and what opens the file is kept above the first table by its place.
+fn place_first(root: &mut Table, path: &[&str]) {
+    if !positions(root).is_empty() {
+        return;
+    }
+    let mut table = root;
+    for name in path {
+        let Some(inner) = table.get_mut(name).and_then(Item::as_table_mut) else {
+            return;
+        };
+        table = inner;
+    }
+    if !path.is_empty() && has_header(table) {
+        table.set_position(Some(0));
+    }
 }
 
 fn has_keys(table: &Table) -> bool {

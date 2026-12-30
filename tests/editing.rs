@@ -986,3 +986,29 @@ fn a_dotted_key_keeps_its_place_through_several_edits() {
         },
     );
 }
+
+#[test]
+fn a_first_table_goes_below_the_comment_that_is_the_whole_file() {
+    for (text, above) in [
+        ("# mine\n", "# mine\n"),
+        ("\n# mine\n\n# two\n", "\n# mine\n\n# two\n"),
+        ("#!toml\n# mine\n", "#!toml\n# mine\n"),
+    ] {
+        for (path, header) in [
+            (&["desktop", "hidden"][..], "[desktop]"),
+            (&["app", "desktop", "hidden"], "[app.desktop]"),
+        ] {
+            let one = edited(text, |document| document.set(path, &true));
+            assert_eq!(one, format!("{above}\n{header}\nhidden = true\n"));
+            let two = edited(text, |document| {
+                document.set(path, &true)?;
+                document.set(&["other", "port"], &1)
+            });
+            assert_eq!(two, format!("{one}\n[other]\nport = 1\n"));
+            let taken = edited(&one, |document| {
+                document.remove(&path[..path.len() - 1]).map(drop)
+            });
+            assert!(taken.starts_with(above), "{taken:?}");
+        }
+    }
+}

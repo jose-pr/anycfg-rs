@@ -48,6 +48,8 @@ and the project follows [Semantic Versioning](https://semver.org/).
   dotted keys of one table have another key between them or a table's name is spelled or spaced two
   ways. Such a text came back reordered with no edit made, and `Formats::edit_file` then wrote a
   file nobody had changed.
+- `Document::set` of one key in a table that is not there yet writes the table below the comment
+  that is the whole file, not above it.
 
 ### Added
 

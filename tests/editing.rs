@@ -350,7 +350,7 @@ fn a_first_key_and_a_first_table_go_below_what_opens_the_file() {
 }
 
 /// Files a person or a program could have left, each hard on an editor in its own way.
-const AWKWARD: [&str; 12] = [
+const AWKWARD: [&str; 21] = [
     PERSON,
     "",
     "[x]\nk = 1",
@@ -363,7 +363,28 @@ const AWKWARD: [&str; 12] = [
     "\"a b\" = 1\n'c.d' = 2\n[\"e f\".g]\nh = { i = 1, j = [ 1 , 2 ] }\n",
     "k = \"\"\"\none\ntwo\"\"\"\nj = 1e3\nn = nan\nt = 07:32:00\n\n\n# the end",
     "[x]\nk = 1\n[y]\nk = 1\n[x.w]\nk = 1\n",
+    // Dotted keys of one table with another key between them.
+    "a.x = 1\nb = 2\na.y = 3\n",
+    COMMENTED,
+    "[t]\na.x = 1\nb = 2\na.y = 3\n\n[[l]]\na.x = 1\nb = 2\na.y = 3\n[[l]]\na.x = 4\nb = 5\na.y = 6\n",
+    "a.b.c = 1\nx = 2\na.b.d = 3\na.e = 4\n",
+    "a.x = 1\r\nb = 2\r\na.y = 3\r\n",
+    "a.x = 1\nb = \"\"\"\n[t]\na.z = 1\n\"\"\"\na.y = 3\n",
+    "a.x = 1\nb.x = 2\na.y = 3\nb.y = 4\n",
+    // One table's name spelled or spaced in more than one way, in keys and in headers.
+    "a.x = 1\n'a' . y = 2\n  a.z=3\n[h.i]\nk = 1\n[ 'h' . j ] # j\nk = 2\n[[ h . l ]]\n[[h.l]]\n",
+    "v = { a.x = 1, b = 2, a.y = 3 }\nw = [ { c.d = 1, e = 2, c . f = 3 } ]\ns = {\n  a.x = 1, # one\n  b = 2,\n  a.y = 3, # three\n}\n",
 ];
+
+/// Dotted keys apart, with a comment above and beside each line.
+const COMMENTED: &str = "\
+# above x
+a.x = 1 # beside x
+# above b
+b = 2 # beside b
+# above y
+a.y = 3 # beside y
+";
 
 /// The path of every value and table in `held`.
 fn paths(held: &toml::Table, under: &[String], out: &mut Vec<(Vec<String>, toml::Value)>) {
@@ -776,4 +797,192 @@ fn any_key_or_table_is_renamed_and_the_rest_says_what_it_did() {
             }
         }
     }
+}
+
+/// `text` after `edit`, against `wanted`, whole.
+#[track_caller]
+fn gives(text: &str, wanted: &str, edit: impl FnOnce(&mut Document) -> Result<(), Error>) {
+    assert_eq!(edited(text, edit), wanted);
+}
+
+#[test]
+fn a_key_between_dotted_keys_is_set_where_it_stands() {
+    gives(
+        COMMENTED,
+        &COMMENTED.replace("b = 2", "b = 20"),
+        |document| document.set(&["b"], &20),
+    );
+    gives(
+        COMMENTED,
+        &COMMENTED.replace("a.y = 3", "a.y = 30"),
+        |document| document.set(&["a", "y"], &30),
+    );
+}
+
+#[test]
+fn a_new_dotted_key_goes_after_the_last_of_its_table() {
+    gives(COMMENTED, &format!("{COMMENTED}a.z = 4\n"), |document| {
+        document.set(&["a", "z"], &4)
+    });
+    gives(
+        "a.x = 1\nb = 2\na.y = 3\nc = 4\n",
+        "a.x = 1\nb = 2\na.y = 3\na.z = 5\nc = 4\n",
+        |document| document.set(&["a", "z"], &5),
+    );
+    // A new key of the table that holds them goes after all it has.
+    gives(COMMENTED, &format!("{COMMENTED}c = 4\n"), |document| {
+        document.set(&["c"], &4)
+    });
+    gives(
+        "[t]\na.b.c = 1\nx = 2\na.b.d = 3\na.e = 4\n",
+        "[t]\na.b.c = 1\nx = 2\na.b.d = 3\na.b.f = 5\na.e = 4\n",
+        |document| document.set(&["t", "a", "b", "f"], &5),
+    );
+    // A table whose keys are all replaced keeps its place.
+    gives("a.x = 1\nb = 2\n", "a.y = 3\nb = 2\n", |document| {
+        document.set(&["a"], &table("y = 3\n"))
+    });
+}
+
+#[test]
+fn removing_a_dotted_key_leaves_the_others_where_they_stand() {
+    gives(
+        COMMENTED,
+        "# above b\nb = 2 # beside b\n# above y\na.y = 3 # beside y\n",
+        |document| document.remove(&["a", "x"]).map(drop),
+    );
+    gives(COMMENTED, "# above b\nb = 2 # beside b\n", |document| {
+        document.remove(&["a"]).map(drop)
+    });
+}
+
+#[test]
+fn a_comment_that_stands_apart_stays_between_the_keys_it_stood_between() {
+    let text = "# group\n\n# about x\na.x = 1\nb = 2\na.y = 3\n\n# more\n\na.z = 4\nc = 5\n";
+    gives(
+        text,
+        "# group\n\nb = 2\na.y = 3\n\n# more\n\na.z = 4\nc = 5\n",
+        |document| document.remove(&["a", "x"]).map(drop),
+    );
+    gives(
+        text,
+        "# group\n\n# about x\na.x = 1\nb = 2\na.y = 3\n\n# more\n\nc = 5\n",
+        |document| document.remove(&["a", "z"]).map(drop),
+    );
+    gives(text, "# group\n\nb = 2\n\n# more\n\nc = 5\n", |document| {
+        document.remove(&["a"]).map(drop)
+    });
+    gives(
+        text,
+        "# group\n\nb = 2\n\n# more\n\nc = 5\nd = 6\n",
+        |document| {
+            document.remove(&["a"])?;
+            document.set(&["d"], &6)
+        },
+    );
+    // Taken out with the table or the value it is in.
+    gives(
+        "a = 1\n[d]\nc.a = 1\nb.d = 2\n# in d\n\nc.c = 3\n",
+        "a = 1\n",
+        |document| document.remove(&["d"]).map(drop),
+    );
+    gives(
+        "x = { a.x = 1,\n# in x\n\nb = 2, a.y = 3 }\ny = 1\n",
+        "y = 1\n",
+        |document| document.remove(&["x"]).map(drop),
+    );
+    // With nothing after it, it stays before the next table.
+    gives(
+        "[t]\na.x = 1\nb = 1\n# group\n\na.y = 2\n[u]\n",
+        "[t]\na.x = 1\nb = 1\n# group\n\n[u]\n",
+        |document| document.remove(&["t", "a", "y"]).map(drop),
+    );
+}
+
+#[test]
+fn renaming_a_dotted_table_keeps_each_key_where_and_as_it_was() {
+    gives(COMMENTED, &COMMENTED.replace("a.", "z."), |document| {
+        document.rename(&["a"], "z").map(drop)
+    });
+    gives(
+        "a.x = 1\n'a' . y = 2\nb = 3\n",
+        "z.x = 1\nz . y = 2\nb = 3\n",
+        |document| document.rename(&["a"], "z").map(drop),
+    );
+    gives(
+        "[h.i]\n[ 'h' . j ] # j\n[[ h . l ]]\n",
+        "[g.i]\n[ g . j ] # j\n[[ g . l ]]\n",
+        |document| document.rename(&["h"], "g").map(drop),
+    );
+}
+
+#[test]
+fn an_inline_tables_dotted_keys_keep_their_order_when_it_is_edited() {
+    let text = "v = { a.x = 1, b = 2, a.y = 3 }\n";
+    gives(text, "v = { a.x = 1, b = 20, a.y = 3 }\n", |document| {
+        document.set(&["v", "b"], &20)
+    });
+    gives(text, "v = { b = 2, a.y = 3 }\n", |document| {
+        document.remove(&["v", "a", "x"]).map(drop)
+    });
+    gives(text, "v = { z.x = 1, b = 2, z.y = 3 }\n", |document| {
+        document.rename(&["v", "a"], "z").map(drop)
+    });
+    let out = edited(text, |document| document.set(&["v", "a", "z"], &4));
+    assert!(
+        out.starts_with("v = { a.x = 1, b = 2, a.y = 3 , a.z"),
+        "{out}"
+    );
+
+    let lines = "s = {\n  a.x = 1, # one\n  b = 2,\n  a.y = 3, # three\n}\n";
+    gives(
+        lines,
+        "s = {\n  a.x = 1, # one\n  b = 20,\n  a.y = 3, # three\n}\n",
+        |document| document.set(&["s", "b"], &20),
+    );
+}
+
+#[test]
+fn texts_only_some_parsers_take_are_not_rearranged() {
+    // A table a deeper header named is given a dotted key: the `toml` crate refuses it.
+    let text = "[p.q.r]\nk = 1\n[p]\nz = 2\nq.w = 3\n";
+    let mut document = Document::parse(text).expect("TOML");
+    assert_eq!(document.to_text().expect("unchanged"), text);
+    document.set(&["p", "z"], &20).expect("set");
+    assert_eq!(
+        document.to_text().expect("set"),
+        text.replace("z = 2", "z = 20")
+    );
+    // A dotted key reaching into an array of tables from another header is not TOML, and the
+    // parser puts it under the array: rather than move the line, no text is given.
+    let document = Document::parse("[[x.l]]\n[x]\nl.d.e = 1\n").expect("taken");
+    assert!(matches!(document.to_text(), Err(Error::EditMismatch)));
+}
+
+#[test]
+fn a_dotted_key_keeps_its_place_through_several_edits() {
+    gives(
+        "a.x = 1\nb = 2\na.y = 3\n",
+        "c.x = 10\nb = 2\nc.y = 3\nc.z = 4\n",
+        |document| {
+            document.rename(&["a"], "c")?;
+            document.set(&["c", "x"], &10)?;
+            document.set(&["c", "z"], &4)
+        },
+    );
+    // A key that becomes a table takes a header of its own.
+    let out = edited("a.x = 1\nb = 2\na.y = 3\n", |document| {
+        document.set(&["a", "x"], &table("k = 1\n"))
+    });
+    assert!(out.starts_with("b = 2\na.y = 3\n\n[a.x"), "{out}");
+    assert!(out.ends_with("]\nk = 1\n"), "{out}");
+    // A new table is not spelled as the one removed before it was made.
+    gives(
+        "a.x = 1\nb = 2\na.y = 3\n[ t ]\n",
+        "a.x = 1\nb = 2\na.y = 3\n\n[u]\nk = 1\n",
+        |document| {
+            document.remove(&["t"])?;
+            document.set(&["u"], &table("k = 1\n"))
+        },
+    );
 }

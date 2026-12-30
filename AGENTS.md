@@ -260,8 +260,11 @@ is not text is `Serialize`, and a value on the way to the path is `NotATable`; t
 was.
 
 **What stays**: comments, order, spelling, line endings (a new line takes the file's usual one), a
-byte-order mark, a `#!` first line, and a last line with no ending. `to_text` reads its result again and is
-`EditMismatch` when it would not say what the edits meant.
+byte-order mark, a `#!` first line, and a last line with no ending. Dotted keys of one table with other
+keys between them stay apart, each under the name it was written with; a new key goes after the last of
+its table. `to_text` reads its result again and is `EditMismatch` when it would not say what the edits
+meant, or when the text read could not be printed as it was: known only of a dotted key reaching into an
+array of tables from another header (`[[x.l]]`, then `l.d.e = 1` under `[x]`), which is not valid TOML.
 
 **`edit_file`** wants a format that answers to `toml`; a file in another is `NotEditable`, and its caller may
 write it whole through `run`. An empty or absent file is in its default format.

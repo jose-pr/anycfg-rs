@@ -3,6 +3,7 @@
 
 mod lines;
 mod node;
+mod written;
 
 use serde::Serialize;
 use toml_edit::{
@@ -15,6 +16,7 @@ use crate::error::Error;
 use crate::formats::{Formats, Options};
 use crate::update::FileUpdate;
 use node::Node;
+use written::{Lifted, Written};
 
 /// The name a registry must know TOML by for [`Formats::edit_file`].
 const TOML: &str = "toml";
@@ -47,6 +49,10 @@ pub struct Document {
     meant: Node,
     /// Whether any line ends in `\r\n`.
     carriage: bool,
+    /// How the text writes its names, when the editor's printing would not give it back.
+    written: Option<Written>,
+    /// Whether the text can be printed as it is.
+    faithful: bool,
 }
 
 impl Document {
@@ -57,7 +63,7 @@ impl Document {
     /// [`Error::Parse`] with the line and column when it is not TOML.
     pub fn parse(text: &str) -> Result<Self, Error> {
         let (head, body) = lines::split_head(text);
-        let document = body.parse::<DocumentMut>().map_err(|error| {
+        let parsed = toml_edit::Document::parse(body).map_err(|error| {
             let offset = head.len() + error.span().map_or(0, |span| span.start);
             let place = CodecError::at_offset(text.as_bytes(), offset);
             Error::Parse {
@@ -67,12 +73,20 @@ impl Document {
                 message: Some(error.message().to_owned()),
             }
         })?;
+        let mut document = parsed.clone().into_mut();
+        let kept = |printed: String| lines::restore(body, &printed) == body;
+        let written = (!kept(document.to_string())).then(|| Written::mark(&parsed, &mut document));
+        let faithful = written
+            .as_ref()
+            .is_none_or(|written| kept(written.print(&document)));
         Ok(Self {
             head: head.len(),
             meant: Node::read_table(document.as_table()),
             carriage: text.contains("\r\n"),
             original: text.to_owned(),
             document,
+            written,
+            faithful,
         })
     }
 
@@ -107,7 +121,22 @@ impl Document {
             });
         }
         let had_keys = has_keys(self.document.as_table());
+        let apart = self.lift();
+        let done = self.write(path, node, drop_others);
+        let loose = self.put_back(apart);
+        done?;
+        self.keep_loose(loose);
+        self.settle_opening(had_keys);
+        Ok(())
+    }
+
+    /// [`Document::put`] without what keeps the comments and the opening where they are.
+    fn write(&mut self, path: &[&str], node: Node, drop_others: bool) -> Result<(), Error> {
         let mut edit = Edit::of(&self.document, self.carriage, drop_others);
+        if let Some(written) = &self.written {
+            // Past the headers taken out too, whose spelling a new one must not be given.
+            edit.next = edit.next.max(written.next_position());
+        }
         match path.split_last() {
             None => edit.table(self.document.as_table_mut(), &node, None),
             Some((last, parents)) => {
@@ -122,7 +151,6 @@ impl Document {
             self.meant.merge(path, node);
         }
         self.keep_loose(edit.loose);
-        self.settle_opening(had_keys);
         Ok(())
     }
 
@@ -133,6 +161,15 @@ impl Document {
     ///
     /// [`Error::NotATable`] when a name on the way is a value.
     pub fn remove(&mut self, path: &[&str]) -> Result<bool, Error> {
+        let apart = self.lift();
+        let taken = self.take(path);
+        let loose = self.put_back(apart);
+        self.keep_loose(loose);
+        taken
+    }
+
+    /// [`Document::remove`] without what keeps the comments where they are.
+    fn take(&mut self, path: &[&str]) -> Result<bool, Error> {
         let Some((last, parents)) = path.split_last() else {
             return Ok(false);
         };
@@ -209,11 +246,18 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// [`Error::EditMismatch`] when it would say something else: nothing should then be written.
+    /// [`Error::EditMismatch`] when it would say something else, or when the text that was read
+    /// cannot be printed as it was: nothing should then be written. No valid TOML is known to be
+    /// such; a dotted key reaching into an array of tables from another header is.
     pub fn to_text(&self) -> Result<String, Error> {
         let (head, body) = self.original.split_at(self.head);
         let mut head = head.to_owned();
-        let edited = self.document.to_string();
+        let edited = match &self.written {
+            None => self.document.to_string(),
+            // Refused rather than rearranged.
+            Some(_) if !self.faithful => return Err(Error::EditMismatch),
+            Some(written) => written.print(&self.document),
+        };
         if !edited.is_empty() && head.trim_start_matches('\u{feff}').starts_with('#') {
             // A `#!` line that was the whole file has no ending yet.
             if !head.ends_with('\n') {
@@ -225,6 +269,21 @@ impl Document {
             Ok(read) if read.meant == self.meant => Ok(text),
             _ => Err(Error::EditMismatch),
         }
+    }
+
+    /// In a text printed here, a comment standing apart is left where it is by an edit that takes
+    /// out what is under it: the editor would move it within its table of dotted keys, past what
+    /// stood between.
+    fn lift(&mut self) -> Option<Lifted> {
+        self.written
+            .is_some()
+            .then(|| written::lift(&mut self.document))
+    }
+
+    fn put_back(&mut self, lifted: Option<Lifted>) -> Vec<Loose> {
+        lifted.map_or_else(Vec::new, |lifted| {
+            written::put_back(&mut self.document, lifted)
+        })
     }
 
     /// Puts each comment whose neighbour went before the table that now follows, or at the end.

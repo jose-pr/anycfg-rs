@@ -50,6 +50,8 @@ and the project follows [Semantic Versioning](https://semver.org/).
   file nobody had changed.
 - `Document::set` of one key in a table that is not there yet writes the table below the comment
   that is the whole file, not above it.
+- `Document::set` and `merge` write a new table below the comment that ends the file. It stood above
+  that comment, which then read as the new table's.
 - `FileUpdate` can lock an existing lock file opened for reading and continues unlocked when the
   file system reports that locks are unavailable.
 

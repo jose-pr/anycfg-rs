@@ -121,12 +121,16 @@ impl Document {
             });
         }
         let had_keys = has_keys(self.document.as_table());
+        let last = positions(self.document.as_table()).into_iter().max();
         let apart = self.lift();
         let done = self.write(path, node, drop_others);
         let loose = self.put_back(apart);
         done?;
         self.keep_loose(loose);
         self.settle_opening(had_keys);
+        if had_keys || last.is_some() {
+            self.settle_end(last);
+        }
         Ok(())
     }
 
@@ -302,6 +306,26 @@ impl Document {
                 let joined = join(&comment, raw(self.document.trailing()));
                 self.document.set_trailing(joined);
             }
+        }
+    }
+
+    /// Keeps the comment that ends the file where it is when a table is made after `last`, which the
+    /// editor would write above it: the comment would then be read as the new table's.
+    fn settle_end(&mut self, last: Option<isize>) {
+        let ending = with_ending(raw(self.document.trailing()));
+        if ending.trim().is_empty() {
+            return;
+        }
+        let made = positions(self.document.as_table())
+            .into_iter()
+            .filter(|position| last.is_none_or(|last| *position > last))
+            .min();
+        if let Some(table) = made.and_then(|at| table_at(self.document.as_table_mut(), at)) {
+            let above = prefix_of(table.decor());
+            let blank = if above.is_empty() { "\n" } else { "" };
+            let joined = format!("{ending}{blank}{above}");
+            table.decor_mut().set_prefix(joined);
+            self.document.set_trailing("");
         }
     }
 

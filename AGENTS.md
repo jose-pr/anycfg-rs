@@ -266,6 +266,7 @@ keys between them stay apart, each under the name it was written with; a new key
 its table. `to_text` reads its result again and is `EditMismatch` when it would not say what the edits
 meant, or when the text read could not be printed as it was: known only of a dotted key reaching into an
 array of tables from another header (`[[x.l]]`, then `l.d.e = 1` under `[x]`), which is not valid TOML.
+A new table is written at the end of the file, below a comment that ends it.
 
 **`edit_file`** wants a format that answers to `toml`; a file in another is `NotEditable`, and its caller may
 write it whole through `run`. An empty or absent file is in its default format.

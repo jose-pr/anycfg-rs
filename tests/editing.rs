@@ -1012,3 +1012,56 @@ fn a_first_table_goes_below_the_comment_that_is_the_whole_file() {
         }
     }
 }
+
+#[test]
+fn a_table_is_added_below_the_comment_that_ends_the_file() {
+    let add = |document: &mut Document| document.set(&["vault", "attic"], &table("a = 1"));
+    for (text, wanted) in [
+        (
+            "[vault.work]\npath = 'w'\n# later = 60\n",
+            "[vault.work]\npath = 'w'\n# later = 60\n\n[vault.attic]\na = 1\n",
+        ),
+        // Without a line end, and apart from the last key.
+        (
+            "[vault.work]\npath = 'w'\n\n# later = 60",
+            "[vault.work]\npath = 'w'\n\n# later = 60\n\n[vault.attic]\na = 1",
+        ),
+        // A file of keys alone, and one whose lines end in \r\n.
+        (
+            "b = 1\n# c = 2\n",
+            "b = 1\n# c = 2\n\n[vault.attic]\na = 1\n",
+        ),
+        (
+            "[vault.work]\r\nb = 1\r\n# c = 2\r\n",
+            "[vault.work]\r\nb = 1\r\n# c = 2\r\n\r\n[vault.attic]\r\na = 1\r\n",
+        ),
+        // Dotted keys of one table with another key between them.
+        (
+            "[t]\na.b = 1\nc = 2\na.d = 3\n# e = 4\n",
+            "[t]\na.b = 1\nc = 2\na.d = 3\n# e = 4\n\n[vault.attic]\na = 1\n",
+        ),
+    ] {
+        gives(text, wanted, add);
+    }
+    // A key set in the last table stands above the comment, as before.
+    gives(
+        "[t]\na = 1\n# b = 2\n",
+        "[t]\na = 1\nc = 3\n# b = 2\n",
+        |document| document.set(&["t", "c"], &3),
+    );
+    // Two tables at once go below it together.
+    gives(
+        "[t]\na = 1\n# b = 2\n",
+        "[t]\na = 1\n# b = 2\n\n[u.one]\nx = 1\n\n[u.two]\nx = 2\n",
+        |document| document.set(&["u"], &table("[one]\nx = 1\n[two]\nx = 2")),
+    );
+    // Made and taken out again, the comment stays, and the blank line under it.
+    gives(
+        "[t]\na = 1\n# b = 2\n",
+        "[t]\na = 1\n# b = 2\n\n",
+        |document| {
+            document.set(&["u"], &table("x = 1"))?;
+            document.remove(&["u"]).map(|_| ())
+        },
+    );
+}

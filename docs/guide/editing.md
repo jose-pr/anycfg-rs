@@ -34,7 +34,9 @@ assert_eq!(
 
 A value is anything that implements `Serialize`. An absent `Option` is a key the table does not have; a null, bytes, and an integer beyond 64 bits are refused, and the document is then as it was.
 
-`to_text` reads its own result again and compares it with what the edits meant. A text that would say something else is `Error::EditMismatch` and is not given out.
+A new key goes after the last key of its table. The dotted keys of one table need not be together: `a.x`, `b`, `a.y` stay in that order, each under the name it was written with.
+
+`to_text` reads its own result again and compares it with what the edits meant. A text that would say something else is `Error::EditMismatch` and is not given out. So is a text that could not be printed back as it was read, rather than one with its lines moved. The one such text known is not valid TOML, though the parser takes it: a dotted key that reaches into an array of tables from another header, as `l.d.e = 1` under `[x]` does after `[[x.l]]`.
 
 ## Edit a file
 

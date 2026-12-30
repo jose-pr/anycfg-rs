@@ -44,6 +44,10 @@ and the project follows [Semantic Versioning](https://semver.org/).
 - `#!yml` selects the format registered with `.yml`: a format answers to its name and to each
   extension fixed to it, wherever a format is named.
 - A parse error's line counts a removed format line.
+- `Document` keeps every `key = value` where it was, and under the names it was written with, when
+  dotted keys of one table have another key between them or a table's name is spelled or spaced two
+  ways. Such a text came back reordered with no edit made, and `Formats::edit_file` then wrote a
+  file nobody had changed.
 
 ### Added
 

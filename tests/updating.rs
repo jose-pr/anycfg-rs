@@ -177,6 +177,34 @@ fn a_path_that_cannot_be_a_file_is_named_in_the_failure() {
 
 #[cfg(unix)]
 #[test]
+fn a_read_only_lock_file_still_excludes_other_updates() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("app.cfg");
+    let lock = folder.path().join(".app.cfg.lock");
+    fs::write(&lock, []).unwrap();
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o444)).unwrap();
+    let inode = fs::metadata(&lock).unwrap().ino();
+
+    let update = FileUpdate::new(&file).wait(Duration::ZERO);
+    update
+        .run::<(), Error>(|bytes| {
+            let error = update.run::<(), Error>(|_| Ok(())).unwrap_err();
+            assert!(matches!(error, Error::Locked { path } if path == file));
+            bytes.extend_from_slice(b"1");
+            Ok(())
+        })
+        .unwrap();
+    add_one(&update);
+    assert_eq!(fs::read(&file).unwrap(), b"2");
+    let metadata = fs::metadata(&lock).unwrap();
+    assert_eq!(metadata.ino(), inode);
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o444);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_new_file_is_private_when_asked_and_one_that_is_there_keeps_its_permissions() {
     use std::os::unix::fs::PermissionsExt;
     let folder = tempfile::tempdir().unwrap();
